@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Neon ASCII Gül</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#ffd6ee;font-family:Georgia,serif;touch-action:manipulation}
+canvas{position:fixed;inset:0;width:100%;height:100%;transition:opacity .7s}
+#start{position:fixed;left:50%;bottom:calc(9% + env(safe-area-inset-bottom));transform:translateX(-50%);white-space:nowrap;
+ font:italic 22px Georgia,serif;letter-spacing:.06em;color:#fff;background:#000c;padding:16px 36px;cursor:pointer;
+ border:1px solid #ff1493aa;border-radius:60% 40% 55% 45%/55% 60% 40% 45%;box-shadow:0 0 18px #ff149366,0 0 40px #a020f055,inset 0 0 16px #a020f044;transition:.5s}
+#start:before,#start:after{position:absolute;top:50%;font:18px monospace;color:#39ff88;text-shadow:0 0 8px #00ff99}
+#start:before{content:"@~,'~";right:96%;transform:translateY(-50%)}
+#start:after{content:"~',~@";left:96%;transform:translateY(-50%)}
+#start:hover{box-shadow:0 0 30px #ff1493,0 0 70px #a020f0aa,inset 0 0 22px #ff149366}
+#start.gone{opacity:0;pointer-events:none}
+#bar{position:fixed;right:10px;top:calc(10px + env(safe-area-inset-top));display:flex;gap:6px;opacity:.65}
+#bar>*{font:13px Georgia,serif;color:#ffd6ee;background:#000;border:1px solid #a020f088;border-radius:14px;padding:7px 11px;cursor:pointer}
+:focus-visible{outline:2px solid #0ff}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Sembollerden büyüyen neon gül"></canvas>
+<button id="start">Çiçek Açtır</button>
+<div id="bar">
+ <button id="replay" hidden>Yeniden Oynat</button>
+ <select id="quality" aria-label="Kalite"><option value="low" selected>Düşük</option><option value="mid">Dengeli</option><option value="high">Yüksek</option></select>
+ <button id="fps">60 kare/sn</button>
+ <button id="full">Tam ekran</button>
+</div>
+<script>
+'use strict';
+/* ---------- ayarlar ---------- */
+const Q={low:{dpr:1,den:.6,wave:500,glyph:9,motes:50,glow:0},
+         mid:{dpr:1.25,den:.9,wave:1300,glyph:8,motes:110,glow:1},
+         high:{dpr:1.5,den:1.3,wave:2600,glyph:7.5,motes:220,glow:2}};
+const COL=['#ff1a2e','#ff3040','#e8102a','#ff5a60','#a3001c','#2fbf71','#22a06a','#7dffd0','#2a9d8f','#ffe9ec','#ffffff','#c9c0c8'];
+const CH=[...'-/\\|:;.,\'"@#$%&*+=~^₺❀✦·'];
+const ID=Object.fromEntries(CH.map((c,i)=>[c,i]));
+const MAXM=220, ROSE_Y=-235, BASE=400, TAU=Math.PI*2;
+const $=id=>document.getElementById(id);
+const cv=$('c'),ctx=cv.getContext('2d',{alpha:false});
+const mk=()=>{const c=document.createElement('canvas');return[c,c.getContext('2d')]};
+const [stat,sx]=mk(),[rose,rx]=mk(),[glowA,ga]=mk(),[glowB,gb]=mk(),[atlas,ax]=mk();
+const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* ---------- yardımcılar ---------- */
+const clamp=v=>v<0?0:v>1?1:v;
+const ease=v=>{v=clamp(v);return v*v*(3-2*v)};
+const lerp=(a,b,t)=>a+(b-a)*t;
+let seedN=1;
+const rnd=()=>(seedN=seedN*16807%2147483647)/2147483647;
+const pick=s=>ID[s[rnd()*s.length|0]];
+
+let q=Q.low,level='low',W,H,S,DPR,cell,gpx;
+let ROSES=[],plant=[],petals=[],sap=[],baked=0,T=20,state='idle',last=0,raf=0,frame=0,target=60,slow=0,manual=false;
+
+/* ---------- sembol atlası: her renk/karakter bir kez çizilir ---------- */
+function buildAtlas(){
+  gpx=Math.max(5,q.glyph*S);cell=Math.ceil(gpx*1.7);
+  atlas.width=cell*CH.length;atlas.height=cell*COL.length;
+  COL.forEach((c,j)=>{ax.fillStyle=c;CH.forEach((h,i)=>{ax.beginPath();
+    ax.arc(i*cell+cell/2,j*cell+cell/2,gpx*(.17+(i%4)*.045),0,TAU);ax.fill()})});
+}
+const X=x=>W/2+x*S, Y=y=>H/2+y*S;
+function glyph(g,ch,col,x,y,a){
+  g.globalAlpha=a;
+  g.drawImage(atlas,ch*cell,col*cell,cell,cell,X(x)-cell/2,Y(y)-cell/2,cell,cell);
+}
+
+/* ---------- anatomi: gövde, sarmaşık, yaprak ---------- */
+function add(x,y,ch,col,a,t){plant.push({x,y,ch,col,a,t})}
+function curve(p,t0,t1,width,cols,n){
+  n=n*q.den|0;const path=[];
+  for(let i=0;i<n;i++){
+    const u=i/n,v=1-u;
+    const f=k=>v*v*v*p[k]+3*v*v*u*p[k+2]+3*v*u*u*p[k+4]+u*u*u*p[k+6];
+    const d=k=>3*v*v*(p[k+2]-p[k])+6*v*u*(p[k+4]-p[k+2])+3*u*u*(p[k+6]-p[k+4]);
+    const x=f(0),y=f(1),dx=d(0),dy=d(1),len=Math.hypot(dx,dy)||1;
+    const a=Math.atan2(dy,dx),m=((a%Math.PI)+Math.PI)%Math.PI;
+    const ch=ID[m<.39||m>2.75?'-':m<1.18?'\\':m<1.96?'|':'/'];
+    const side=(rnd()-.5)*width*(1-u*.6);
+    const t=lerp(t0,t1,Math.acos(1-2*u)/Math.PI); /* ease-in-out büyüme */
+    add(x-dy/len*side,y+dx/len*side,rnd()<.8?ch:pick(":;'+=~"),cols[rnd()*cols.length|0],.45+rnd()*.55,t);
+    if(i%6==0)path.push([x,y]);
+  }
+  return path;
+}
+function leaf(x,y,ang,L,t){
+  const c=Math.cos(ang),s=Math.sin(ang),Wd=L*.34,col=[5,5,6,7][rnd()*4|0];
+  const put=(v,w,ch,a,cl)=>{const b=Math.sin(v*Math.PI)*L*.12,px=v*L,py=w+b;
+    add(x+px*c-py*s,y+px*s+py*c,ch,cl,a,t+v*1.6+rnd()*.3)};
+  const half=v=>Math.pow(Math.sin(Math.PI*v),.8)*Wd*(1-v*.25);
+  for(let i=0,n=L*.7*q.den;i<n;i++){const v=i/n;
+    put(v,half(v),ID['*'],.95,col);put(v,-half(v),ID['^'],.95,col);put(v,0,ID['-'],.8,7)}
+  for(let i=0,n=L*1.6*q.den;i<n;i++){const v=rnd(),w=(rnd()*2-1)*half(v);
+    put(v,w,pick(w>0?"\\:;.,'":"/:;.,'"),.25+rnd()*.5,col)}
+}
+
+/* ---------- gül: dıştan içe katmanlı yapraklar ---------- */
+function petal(ang,R,span,r0,t,col,lift,cx,cy,white){
+  if(white)col=col===4?11:10;
+  const P={pts:[],edge:[],t,col,cx,cy,white};
+  const pos=(u,v)=>{
+    const rr=r0+(R-r0)*v*(1-.16*u*u-.07*Math.exp(-u*u*30)+.035*Math.sin(u*9+ang*3));
+    const th=ang+u*span*(.3+.7*Math.sin(v*1.9));
+    return[Math.cos(th)*rr,Math.sin(th)*rr*.82-lift*v];
+  };
+  for(let i=0;i<=16;i++)P.edge.push(pos(-1,i/16));
+  for(let i=-15;i<=16;i++)P.edge.push(pos(i/16,1));
+  for(let i=15;i>=0;i--)P.edge.push(pos(1,i/16));
+  const push=(u,v,ch,a,c)=>{const[x,y]=pos(u,v);
+    P.pts.push({x,y,ch,col:c,a,d:rnd(),ox:(rnd()-.5)*90,oy:rnd()*70})};
+  const rim=(R*span*.55)*q.den|0;
+  for(let i=0;i<=rim;i++){const u=i/rim*2-1;
+    push(u,1,pick('@#%&*=~'),1,rnd()<.12?(white?10:9):col);push(u*.98,.93,pick("~^=+"),.7,col)}
+  for(let i=0,n=R*.22*q.den;i<n;i++){const v=i/n;
+    push(-1,v,pick('(/;:'.replace('(','|')),.65,col);push(1,v,pick('|\\;:'),.65,col)}
+  for(let i=0,n=R*span*.9*q.den;i<n;i++){const u=rnd()*2-1,v=.2+rnd()*.72;
+    push(u,v,pick(v>.7?'$%&*+=;':":;.,'\"·"),.12+v*v*.55,v<.45?(white?11:4):col)}
+  petals.push(P);
+}
+function build(){
+  seedN=7;plant=[];petals=[];sap=[];
+  const G=[5,6,5,7];
+  sap.push(curve([0,BASE,-55,270,65,40,0,ROSE_Y+105],3,12,17,G,850));
+  [[[0,290,-130,300,-270,140,-205,20],6.8],[[5,230,150,250,285,80,215,-60],7.4],
+   [[-8,110,-170,90,-240,-80,-140,-170],8.4],[[10,60,120,70,235,-80,165,-260],9],
+   [[0,375,-90,380,-200,330,-235,250],7],[[0,370,110,390,210,310,245,215],7.6]]
+  .forEach(([p,t])=>{
+    const path=curve(p,t,t+4,7,G.concat(8),330);sap.push(path);
+    [.35,.62,.98].forEach((u,i)=>{const n=u*(path.length-1)|0,a=path[n],b=path[Math.max(0,n-2)];
+      leaf(a[0],a[1],Math.atan2(a[1]-b[1],a[0]-b[0])+(i==2?0:i?1:-1),48+rnd()*30,t+u*3)});
+    const e=path[path.length-1],dir=e[0]<0?-1:1; /* kıvrık sülük */
+    curve([e[0],e[1],e[0]+dir*50,e[1]-25,e[0]+dir*40,e[1]-75,e[0]+dir*8,e[1]-48],t+3.5,t+5.5,2,[6,7],70);
+  });
+  leaf(-8,205,3.45,125,8);leaf(14,150,-.35,115,8.8);
+  for(let i=0;i<5;i++)leaf(0,ROSE_Y+100,[.35,1.1,1.57,2.1,2.8][i],i==2?70:125,11+i*.15);
+  /* güller: x, y, boyut, beyaz mı, gecikme */
+  ROSES=[[0,ROSE_Y,1,false,0],[105,-65,.6,true,.5],[-160,50,.46,false,.9],[180,135,.36,true,1.2],[-205,255,.34,true,1.5],[120,285,.3,false,1.7]];
+  ROSES.forEach(([cx,cy,z,white,wait],j)=>{
+    if(j)curve([0,300,cx*.2,cy+150,cx*.8,cy+100,cx,cy+15],6+wait,12+wait,5,[5,6,8],260);
+    [[5,205,.72,62,14.6,4,0],[5,174,.72,52,14.1,2,12],[5,143,.75,40,13.6,1,23],
+     [4,112,.86,28,13.1,0,32],[4,82,.95,17,12.7,3,37],[3,55,1.15,8,12.35,0,39],[3,31,1.25,3,12,1,38]]
+    .forEach(([n,R,span,r0,t,col,lift],k)=>{
+      for(let i=0;i<n;i++)petal(i/n*TAU+k*.83+1.3+j,R*z*(.94+rnd()*.12),span,r0*z,t+i*.07+wait,col,lift*z,cx,cy,white);
+    });
+  });
+  plant.sort((a,b)=>a.t-b.t);baked=0;
+  sx.setTransform(1,0,0,1,0,0);sx.clearRect(0,0,W,H);rx.clearRect(0,0,W,H);
+}
+
+/* ---------- katman çizimi ---------- */
+function bake(){while(baked<plant.length&&plant[baked].t<=T){const p=plant[baked++];glyph(sx,p.ch,p.col,p.x,p.y,p.a)}}
+function drawRose(time){
+  rx.clearRect(0,0,W,H);
+  for(let k=0;k<petals.length;k++){
+    const P=petals[k],born=ease((T-P.t)/1.6);if(!born)continue;
+    const o=ease((T-P.t-1)/(19.8-P.t-1));           /* açılma */
+    const sc=lerp(.34,1,o)*(1+(reduced?0:.012*Math.sin(time*1.3+k))*o);
+    const tw=(1-o)*.95,c=Math.cos(tw),s=Math.sin(tw),tall=lerp(1.5,1,o);
+    const tx=(x,y)=>P.cx+(x*c-y*s)*sc, ty=(x,y)=>P.cy+(x*s+y*c)*sc*tall;
+    /* siyah örtü: alttaki katmanları gizler, gerçek gül derinliği verir */
+    rx.globalAlpha=.86*born;rx.fillStyle=P.white?'#3a3036':'#35000a';rx.beginPath();
+    for(const[x,y]of P.edge)rx.lineTo(X(tx(x,y)),Y(ty(x,y)));
+    rx.fill();
+    for(const p of P.pts){
+      const b=ease(born*1.8-p.d*.8);if(!b)continue;
+      const sh=!reduced&&p.d>.93?Math.sin(time*3+p.d*90):0;
+      glyph(rx,p.ch,p.col,tx(p.x,p.y)+p.ox*(1-b)+sh,ty(p.x,p.y)+p.oy*(1-b),p.a*b*(1+sh*.3));
+    }
+  }
+  ROSES.forEach(([cx,cy,z,white,wait])=>{
+    const core=ease((T-12-wait)/2);if(!core)return;
+    for(let i=0,n=90*q.den*z|0;i<n;i++){const r=(2+i/n*20)*z,a=i*2.4+(20-T)*.2;
+      glyph(rx,ID[i%3?'@':'&'],white?(i%5?11:10):(i%7?1:9),cx+Math.cos(a)*r,cy-38*z+Math.sin(a)*r*.7,core*(1-i/(n*1.6)))}
+  });
+}
+
+/* ---------- ortam: kızıl arka plan, nokta dalgaları, savrulan yapraklar ---------- */
+const [bg,bx]=mk();
+function buildBg(){
+  bg.width=W;bg.height=H;bx.fillStyle='#070002';bx.fillRect(0,0,W,H);
+  const light=(x,y,r,c)=>{const g=bx.createRadialGradient(x,y,0,x,y,r);g.addColorStop(0,c);g.addColorStop(1,'transparent');bx.fillStyle=g;bx.fillRect(0,0,W,H)};
+  light(W*.5,H*.22,Math.max(W,H)*.45,'#6a0010');light(W*.1,H*.7,W*.6,'#3d000c');light(W*.9,H*.8,W*.5,'#002a20');
+  bx.globalAlpha=1;
+}
+const WAVE=Array.from({length:2600},(_,i)=>({u:Math.random(),n:(Math.random()-.5)*(Math.random()+.2),p:Math.random()*TAU,b:i%5}));
+const BANDS=[[.64,'#ff1a2e',.055,0],[.73,'#a3001c',.07,2],[.81,'#2a9d8f',.045,4],[.69,'#ff5a60',.04,1],[.88,'#2fbf71',.05,3]];
+function waves(time){
+  const show=ease((T-1)/7);if(!show)return;
+  for(let i=0;i<q.wave;i++){
+    const m=WAVE[i],[base,c,amp,ph]=BANDS[m.b],u=(m.u+(reduced?0:time*.012))%1;
+    const y=H*(base+Math.sin(u*7+ph+time*.35)*amp+m.n*.07*(1+Math.sin(u*11+ph)));
+    const d=(m.p>6?3:1.5)*DPR;
+    ctx.globalAlpha=show*(.25+.6*Math.abs(Math.sin(time+m.p)))*(1-Math.abs(m.n));
+    ctx.fillStyle=c;ctx.fillRect(u*W,y,d,d);
+  }
+}
+const FALL=Array.from({length:70},(_,i)=>({x:Math.random(),y:Math.random(),v:.015+Math.random()*.03,p:Math.random()*TAU,r:2+Math.random()*4,c:i%3?'#e8102a':'#f4eaee'}));
+function falling(time){
+  const show=ease((T-11)/5);if(!show||reduced)return;
+  ctx.globalAlpha=show*.85;
+  for(let i=0;i<(q.glow?70:30);i++){const m=FALL[i];
+    ctx.fillStyle=m.c;ctx.beginPath();
+    ctx.ellipse(((m.x+Math.sin(time*.4+m.p)*.03+time*.006)%1)*W,((m.y+time*m.v)%1)*H,m.r*DPR,m.r*DPR*(.25+.4*Math.abs(Math.sin(time+m.p))),m.p+time*.6,0,TAU);
+    ctx.fill();
+  }
+}
+
+/* ---------- yıldızlar: arka planda soluk durur, tohum onları içine çeker ---------- */
+const STARS=Array.from({length:260},()=>({x:Math.random(),y:Math.random(),d:Math.random()*.9,s:.8+Math.random()*1.3,p:Math.random()*TAU}));
+function stars(time){
+  const cx=X(0),cy=Y(BASE);
+  for(const m of STARS){
+    let a=.1+.22*Math.abs(Math.sin(time*.7+m.p));
+    const k=clamp((T-.5-m.d)/1.8),d=m.s*DPR;
+    if(T<8&&k>=1)continue;                      /* yutuldu */
+    if(T>=8)a*=ease((T-8)/4);                   /* gökyüzü yavaşça geri döner */
+    const pulled=T<8&&k>0;
+    ctx.fillStyle='#ffe9ec';
+    for(let j=0;j<(pulled?5:1);j++){            /* kuyruklu yıldız izi */
+      const u=Math.pow(clamp(k-j*.035),3),an=T<8?u*1.5:0,c=Math.cos(an),n=Math.sin(an);
+      const dx=m.x*W-cx,dy=m.y*H-cy;
+      ctx.globalAlpha=(pulled?a+(.95-a)*k:a)*(1-j*.19);
+      ctx.fillRect(cx+(dx*c-dy*n)*(1-u),cy+(dx*n+dy*c)*(1-u),d,d);
+    }
+  }
+  const h=ease((T-1)/2)*(1-ease((T-3.3)/1.5));  /* tohum ışığı */
+  if(h>0){const R=70*S,g=ctx.createRadialGradient(cx,cy,0,cx,cy,R);
+    g.addColorStop(0,'#ffb0bccc');g.addColorStop(1,'transparent');
+    ctx.globalAlpha=h;ctx.fillStyle=g;ctx.fillRect(cx-R,cy-R,R*2,R*2)}
+}
+
+/* ---------- parçacık havuzu: tohum → ışık tozu ---------- */
+const M=Array.from({length:MAXM},()=>({a:Math.random()*TAU,r:Math.random(),s:Math.random(),
+  ch:Math.random()<.5?ID['·']:ID['✦'],col:[0,2,4,7,9][Math.random()*5|0]}));
+function motes(time){
+  for(let i=0;i<q.motes;i++){
+    const m=M[i];let x,y,a;
+    const an=m.a+time*(.04+m.s*.12)*(i&1?1:-1),R=130+m.r*230;
+    x=Math.cos(an)*R;y=ROSE_Y+60+Math.sin(an*1.3+m.r*6)*R*.8;
+    a=ease((T-15)/4)*(.25+.6*Math.abs(Math.sin(time*(.6+m.s)+m.a)));
+    if(a>.02)glyph(ctx,m.ch,m.col,x,y,a);
+  }
+  if(T<6){const a=ease((T-.9)/1.8)*(1-ease(T-5)),grow=.35+.65*ease((T-.9)/2.1);
+    for(let i=0;i<70;i++){const r=Math.sqrt(i/70)*22*grow,an=i*2.4+time;
+      glyph(ctx,ID[i%4?'@':'*'],i%3?5:9,Math.cos(an)*r*.8,BASE+Math.sin(an)*r,a)}}
+  /* büyüyen uçlar ve gövdede dolaşan semboller */
+  for(let i=Math.max(0,baked-40);i<baked;i++){const p=plant[i];
+    if(T-p.t<.35)glyph(ctx,ID['*'],9,p.x,p.y,1-(T-p.t)/.35)}
+  sap.forEach((path,k)=>{
+    const t0=k?7+k*.5:3,g=ease((T-t0)/(k?4:9));if(!g||reduced)return;
+    for(let j=0;j<3;j++){const u=(time*.09+j/3+k*.17)%1;if(u<g){
+      const p=path[u*(path.length-1)|0];glyph(ctx,ID['+'],j?7:9,p[0],p[1],Math.sin(u*Math.PI))}}
+  });
+}
+
+/* ---------- kare ---------- */
+function render(time){
+  bake();
+  const moving=T<20;
+  if(T>11.9&&(frame%(moving?3:8)==0))drawRose(time);
+  const sway=reduced?0:Math.sin(time*.7)*.008*ease((T-5)/6);
+  const skew=g=>g.setTransform(1,0,sway,1,-sway*Y(BASE),0);
+  if(q.glow&&frame%3==0){
+    glowA.width=W>>2;glowA.height=H>>2;
+    ga.drawImage(stat,0,0,glowA.width,glowA.height);ga.drawImage(rose,0,0,glowA.width,glowA.height);
+    glowB.width=W>>3;glowB.height=H>>3;gb.drawImage(glowA,0,0,glowB.width,glowB.height);
+  }
+  ctx.setTransform(1,0,0,1,0,0);ctx.globalAlpha=1;ctx.globalCompositeOperation='source-over';
+  ctx.drawImage(bg,0,0);
+  ctx.globalCompositeOperation='lighter';waves(time);stars(time);ctx.globalCompositeOperation='source-over';ctx.globalAlpha=1;
+  skew(ctx);
+  ctx.drawImage(stat,0,0);ctx.drawImage(rose,0,0);
+  ctx.globalCompositeOperation='lighter';
+  if(q.glow){
+    const pulse=.5+.08*Math.sin(time*1.8)+.2*Math.sin(Math.PI*ease((T-17)/3));
+    ctx.globalAlpha=pulse;ctx.drawImage(glowA,0,0,W,H);
+    ctx.globalAlpha=pulse*q.glow*.45;ctx.drawImage(glowB,0,0,W,H);
+  }
+  motes(time);
+  ctx.setTransform(1,0,0,1,0,0);ctx.globalCompositeOperation='source-over';falling(time);
+  frame++;
+}
+function loop(now){
+  raf=requestAnimationFrame(loop);
+  const el=now-last;if(el<1000/target-2)return;
+  last=now;
+  if(state==='run')T=Math.min(20,T+Math.min(el,250)/1000);
+  const a=performance.now();render(now/1000);
+  /* yavaş cihazda otomatik kalite düşürme */
+  slow=performance.now()-a>24?slow+1:Math.max(0,slow-1);
+  if(slow>30&&!manual&&level!=='low'){level=level==='high'?'mid':'low';$('quality').value=level;slow=0;setup()}
+}
+function setup(){
+  q=Q[level];DPR=Math.min(devicePixelRatio||1,q.dpr);
+  W=Math.round(innerWidth*DPR);H=Math.round(innerHeight*DPR);
+  for(const c of[cv,stat,rose]){c.width=W;c.height=H}
+  S=Math.min(W/600,H/900);
+  buildAtlas();buildBg();build();frame=0;
+  if(T>11.9)drawRose(0);
+}
+function start(){
+  cv.style.opacity=0;$('start').classList.add('gone');$('replay').hidden=true;state='wait';
+  setTimeout(()=>{T=reduced?20:0;state='run';build();frame=0;last=performance.now();
+    cv.style.opacity=1;$('replay').hidden=false},700);
+}
+$('start').onclick=$('replay').onclick=start;
+$('quality').onchange=e=>{level=e.target.value;manual=true;setup()};
+$('fps').onclick=e=>{target=target===30?60:30;e.target.textContent=target+' kare/sn'};
+if(!document.documentElement.requestFullscreen)$('full').hidden=true;
+$('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen().catch(()=>{});
+let rt;addEventListener('resize',()=>{clearTimeout(rt);rt=setTimeout(setup,200)});
+document.addEventListener('visibilitychange',()=>{
+  cancelAnimationFrame(raf);
+  if(!document.hidden){last=performance.now();raf=requestAnimationFrame(loop)}
+});
+setup();raf=requestAnimationFrame(loop);
+</script>
+</body>
+</html>
